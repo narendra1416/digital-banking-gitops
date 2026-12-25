@@ -20,3 +20,8 @@ spec:
   destination:
     server: https://kubernetes.default.svc
     namespace: banking-staging
+
+  syncPolicy:
+    automated:
+      selfHeal: true
+      prune: false
