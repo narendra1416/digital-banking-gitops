@@ -1,0 +1,64 @@
+imageRegistry: docker.io/narendra1416
+imageTag: 59f441f4b21793725a37086c5a41f6b4ca95446e
+imagePullPolicy: IfNotPresent
+
+database:
+  image: postgres:16-alpine
+  user: banking
+  password: banking
+
+rabbitmq:
+  image: rabbitmq:3-management-alpine
+
+services:
+  customer:
+    port: 8000
+    image: banking-customer
+    imageDigest: sha256:7cf953bae72be8f9485ba0aa1d25e8d1e5312788c7f3e6036446424f6119a4ef
+  account:
+    port: 8000
+    image: banking-account
+    imageDigest: sha256:e06211fe44d785b6d85bf4b97f8a9e0222c17e35887f18ba4b7c4d7f46a8a767
+    ledger: true
+
+  ledger:
+    port: 8000
+    image: banking-ledger
+    imageDigest: sha256:c3de662b94dc778daeb5cfdb36dafa14839bdf5474ddadaa699cac4430dfd58e
+    database: true
+    rabbitmq: true
+
+  transfer:
+    port: 8000
+    image: banking-transfer
+    imageDigest: sha256:6a07a69c5b74e9099b7bce5df211f953718f90006e0e86c17be68dca86019ec3
+    database: true
+    ledger: true
+
+  history:
+    port: 8000
+    image: banking-history
+    imageDigest: sha256:a05d7dfba7c0fd3e47d1c73f392634515cd725800ca3a89d036562e1d8a6b4dd
+    database: true
+    rabbitmq: true
+
+  notification:
+    port: 8000
+    image: banking-notification
+    imageDigest: sha256:748e411fc158bb5b703236bdbac2aa9a71ac3c614a0031f0bc51b6b13b1f339d
+    rabbitmq: true
+
+  operations:
+    port: 8000
+    image: banking-operations
+    imageDigest: sha256:985b38930aa403fb466e21300b83858375b5cdfb2e941a1d1c0924c02ce02902
+  web:
+    port: 80
+    containerPort: 8080
+    image: banking-web
+    imageDigest: sha256:5b7ed5ada8b1e17d5f5e2be83dcc2817fa1495f85498940f39ce83ab7fe02fbf
+
+ingress:
+  enabled: true
+  className: nginx
+  host: banking-staging.local
