@@ -1,0 +1,224 @@
+name: Banking Dev Smoke Test and Automatic Rollback
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - environments/dev/values.yaml
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: banking-dev-smoke-rollback
+  cancel-in-progress: false
+
+jobs:
+  smoke-test-and-rollback:
+    name: Dev Deployment Verification
+    runs-on: [self-hosted, linux, x64, gitops]
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout GitOps repository
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: true
+
+      - name: Checkout application repository
+        uses: actions/checkout@v4
+        with:
+          repository: narendra1416/digital-banking-project
+          ref: main
+          token: ${{ secrets.APP_REPO_TOKEN }}
+          path: app-repo
+
+      - name: Validate runner and rollback baseline
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          kubectl config current-context
+          kubectl get namespace banking
+
+          test -f rollback/dev/known-good-values.yaml
+          test -x app-repo/scripts/smoke-tests/dev-smoke-test.sh
+
+          echo "Runner and rollback baseline are available."
+
+      - name: Wait for Dev Web deployment
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          kubectl rollout status deployment/web \
+            -n banking \
+            --timeout=300s
+
+      - name: Start Web service port-forward
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          kubectl port-forward \
+            -n banking \
+            svc/web 8080:80 \
+            > /tmp/banking-port-forward.log 2>&1 &
+
+          echo $! > /tmp/banking-port-forward.pid
+
+          for i in {1..30}; do
+            if curl -fsS http://127.0.0.1:8080/ >/dev/null; then
+              echo "Web service is reachable."
+              exit 0
+            fi
+            sleep 2
+          done
+
+          cat /tmp/banking-port-forward.log
+          exit 1
+
+      - name: Run application smoke tests
+        id: smoke
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -uo pipefail
+
+          export BASE_URL="http://127.0.0.1:8080"
+
+          for attempt in 1 2 3; do
+            echo "Smoke test attempt ${attempt}/3"
+
+            if bash app-repo/scripts/smoke-tests/dev-smoke-test.sh; then
+              echo "Smoke tests passed."
+              exit 0
+            fi
+
+            echo "Smoke test failed."
+            sleep 10
+          done
+
+          echo "All three smoke test attempts failed."
+          exit 1
+
+      - name: Save successful release as known-good
+        if: steps.smoke.outcome == 'success'
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          cp environments/dev/values.yaml \
+             rollback/dev/known-good-values.yaml
+
+          git config user.name "github-actions[bot]"
+          git config user.email \
+            "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add rollback/dev/known-good-values.yaml
+
+          if ! git diff --cached --quiet; then
+            git commit -m "Update Dev known-good release baseline"
+            git pull --rebase origin main
+            git push origin HEAD:main
+          fi
+
+          echo "Successful release saved as known-good."
+
+      - name: Restore previous known-good GitOps configuration
+        if: steps.smoke.outcome == 'failure'
+        id: rollback
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          echo "Application smoke tests failed."
+          echo "Starting automatic GitOps rollback."
+
+          OLD_GENERATION=$(kubectl get deployment web \
+            -n banking \
+            -o jsonpath='{.metadata.generation}')
+
+          cp rollback/dev/known-good-values.yaml \
+             environments/dev/values.yaml
+
+          git config user.name "github-actions[bot]"
+          git config user.email \
+            "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add environments/dev/values.yaml
+
+          if git diff --cached --quiet; then
+            echo "Rollback values are already identical to current values."
+            exit 1
+          fi
+
+          git commit -m "Automatic rollback: restore Dev known-good release"
+          git pull --rebase origin main
+          git push origin HEAD:main
+
+          echo "Rollback configuration pushed to GitOps."
+
+          echo "Waiting for Argo CD to apply the rollback."
+
+          UPDATED=false
+
+          for i in {1..60}; do
+            NEW_GENERATION=$(kubectl get deployment web \
+              -n banking \
+              -o jsonpath='{.metadata.generation}')
+
+            if [[ "$NEW_GENERATION" -gt "$OLD_GENERATION" ]]; then
+              UPDATED=true
+              break
+            fi
+
+            sleep 5
+          done
+
+          if [[ "$UPDATED" != "true" ]]; then
+            echo "Deployment did not register the rollback change."
+            exit 1
+          fi
+
+          kubectl rollout status deployment/web \
+            -n banking \
+            --timeout=300s
+
+          echo "Previous deployment restored."
+
+      - name: Verify application after rollback
+        if: steps.smoke.outcome == 'failure' && steps.rollback.outcome == 'success'
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          export BASE_URL="http://127.0.0.1:8080"
+
+          for attempt in 1 2 3; do
+            echo "Post-rollback verification ${attempt}/3"
+
+            if bash app-repo/scripts/smoke-tests/dev-smoke-test.sh; then
+              echo "Rollback recovery verified successfully."
+              exit 0
+            fi
+
+            sleep 10
+          done
+
+          echo "CRITICAL: Application still failing after rollback."
+          exit 1
+
+      - name: Stop port-forward
+        if: always()
+        shell: bash
+        run: |
+          if [[ -f /tmp/banking-port-forward.pid ]]; then
+            kill "$(cat /tmp/banking-port-forward.pid)" 2>/dev/null || true
+            rm -f /tmp/banking-port-forward.pid
+          fi
+
+          rm -f /tmp/banking-port-forward.log
