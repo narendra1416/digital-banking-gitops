@@ -1,0 +1,128 @@
+name: Banking Production Deployment Validation
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: banking-production-validation
+  cancel-in-progress: false
+
+jobs:
+  validate-production:
+    name: Validate Production deployment
+    runs-on: [self-hosted, linux, x64, gitops]
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout GitOps repository
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Checkout application repository
+        uses: actions/checkout@v4
+        with:
+          repository: narendra1416/digital-banking-project
+          ref: main
+          token: ${{ secrets.APP_REPO_TOKEN }}
+          path: app-repo
+
+      - name: Verify Minikube and Production namespace
+        run: |
+          set -euo pipefail
+
+          kubectl cluster-info
+          kubectl get namespace banking-production
+
+          echo "Production namespace is available."
+
+      - name: Wait for Production Argo CD synchronization and health
+        run: |
+          set -euo pipefail
+
+          echo "Waiting for banking-production to become Synced and Healthy..."
+
+          for attempt in $(seq 1 60); do
+            SYNC=$(kubectl -n argocd get application banking-production \
+              -o jsonpath='{.status.sync.status}')
+
+            HEALTH=$(kubectl -n argocd get application banking-production \
+              -o jsonpath='{.status.health.status}')
+
+            echo "Attempt ${attempt}: Sync=${SYNC}, Health=${HEALTH}"
+
+            if [[ "$SYNC" == "Synced" && "$HEALTH" == "Healthy" ]]; then
+              echo "Production Argo CD application is Synced and Healthy."
+              exit 0
+            fi
+
+            sleep 10
+          done
+
+          echo "Production did not become Synced and Healthy."
+          exit 1
+
+      - name: Verify Production deployments
+        run: |
+          set -euo pipefail
+
+          for deployment in $(kubectl get deployments \
+            -n banking-production -o name); do
+            echo "Checking ${deployment}"
+
+            kubectl rollout status "${deployment}" \
+              -n banking-production \
+              --timeout=180s
+          done
+
+          kubectl get deployments -n banking-production
+          kubectl get pods -n banking-production
+
+      - name: Run Production smoke tests
+        run: |
+          set -euo pipefail
+
+          PORT=8082
+
+          cleanup() {
+            if [[ -n "${PF_PID:-}" ]]; then
+              kill "$PF_PID" 2>/dev/null || true
+              wait "$PF_PID" 2>/dev/null || true
+            fi
+          }
+
+          trap cleanup EXIT
+
+          kubectl port-forward \
+            -n banking-production \
+            svc/web "${PORT}:80" \
+            > /tmp/banking-production-port-forward.log 2>&1 &
+
+          PF_PID=$!
+
+          for attempt in $(seq 1 30); do
+            if curl -fsS "http://127.0.0.1:${PORT}/" >/dev/null; then
+              break
+            fi
+
+            if ! kill -0 "$PF_PID" 2>/dev/null; then
+              cat /tmp/banking-production-port-forward.log
+              exit 1
+            fi
+
+            sleep 2
+          done
+
+          BASE_URL="http://127.0.0.1:${PORT}" \
+            bash app-repo/scripts/smoke-tests/dev-smoke-test.sh
+
+      - name: Production validation summary
+        if: success()
+        run: |
+          echo "Production validation successful."
+          echo "Argo CD: Synced and Healthy."
+          echo "Deployments: rollout checks passed."
+          echo "Application smoke tests: passed."

@@ -7,7 +7,7 @@ on:
       - main
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: banking-staging-validation
@@ -20,13 +20,14 @@ jobs:
       github.event.pull_request.merged == true &&
       startsWith(github.event.pull_request.head.ref, 'promote/staging-')
     runs-on: [self-hosted, linux, x64, gitops]
-    timeout-minutes: 45
+    timeout-minutes: 60
 
     steps:
       - name: Checkout GitOps repository
         uses: actions/checkout@v4
         with:
           ref: main
+          persist-credentials: true
 
       - name: Checkout application repository
         uses: actions/checkout@v4
@@ -149,8 +150,20 @@ jobs:
 
           EXPECTED_TITLE="Staging DAST PR #${STAGING_PR_NUMBER} - ${STAGING_MERGE_SHA}"
 
-          echo "Triggering DAST for Staging PR #${STAGING_PR_NUMBER}"
+          echo "Preparing Staging DAST for PR #${STAGING_PR_NUMBER}"
 
+          # Capture the latest existing DAST run before dispatch.
+          BEFORE_RUNS=$(curl --fail --silent --show-error \
+            --header "$AUTH_HEADER" \
+            --header "Accept: application/vnd.github+json" \
+            "${API}/repos/${REPO}/actions/workflows/${WORKFLOW}/runs?event=repository_dispatch&per_page=50")
+
+          BEFORE_RUN_ID=$(echo "$BEFORE_RUNS" | jq \
+            '[.workflow_runs[].id] | max // 0')
+
+          echo "Latest existing DAST run ID: ${BEFORE_RUN_ID}"
+
+          # Prepare repository dispatch payload.
           PAYLOAD=$(jq -n \
             --arg event "staging_deployment_ready" \
             --arg namespace "banking-staging" \
@@ -165,6 +178,7 @@ jobs:
               }
             }')
 
+          # Trigger a new DAST workflow.
           curl --fail-with-body --silent --show-error \
             --request POST \
             --url "${API}/repos/${REPO}/dispatches" \
@@ -178,6 +192,7 @@ jobs:
 
           DAST_RUN_ID=""
 
+          # Find only a new run matching the exact PR and merge SHA.
           for attempt in {1..60}; do
             RUNS=$(curl --fail --silent --show-error \
               --header "$AUTH_HEADER" \
@@ -186,8 +201,13 @@ jobs:
 
             DAST_RUN_ID=$(echo "$RUNS" | jq -r \
               --arg title "$EXPECTED_TITLE" \
-              '[.workflow_runs[] | select(.display_title == $title)] |
-              first | .id // empty')
+              --argjson before "$BEFORE_RUN_ID" \
+              '[.workflow_runs[]
+                | select(.display_title == $title)
+                | select(.id > $before)]
+               | sort_by(.id)
+               | last
+               | .id // empty')
 
             if [[ -n "$DAST_RUN_ID" ]]; then
               break
@@ -197,12 +217,13 @@ jobs:
           done
 
           if [[ -z "$DAST_RUN_ID" ]]; then
-            echo "ERROR: Matching DAST workflow run was not found."
+            echo "ERROR: New matching DAST workflow run was not found."
             exit 1
           fi
 
-          echo "Matching DAST run ID: ${DAST_RUN_ID}"
+          echo "New DAST run ID: ${DAST_RUN_ID}"
 
+          # Wait for the exact DAST run to complete.
           for attempt in {1..120}; do
             RESULT=$(curl --fail --silent --show-error \
               --header "$AUTH_HEADER" \
@@ -230,6 +251,38 @@ jobs:
 
           echo "ERROR: Staging DAST timed out."
           exit 1
+
+      # Update baseline only when every preceding validation step succeeds.
+      - name: Save known-good Staging baseline
+        if: success()
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          echo "All Staging validation gates passed."
+
+          test -s environments/staging/values.yaml
+
+          mkdir -p rollback/staging
+
+          cp environments/staging/values.yaml \
+             rollback/staging/known-good-values.yaml
+
+          if git diff --quiet -- rollback/staging/known-good-values.yaml; then
+            echo "Known-good Staging baseline is already up to date."
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add rollback/staging/known-good-values.yaml
+
+          git commit -m "chore(staging): update known-good baseline"
+
+          git push origin HEAD:main
+
+          echo "Known-good Staging baseline updated successfully."
 
       - name: Stop Staging port-forward
         if: always()
