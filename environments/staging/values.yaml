@@ -14,49 +14,49 @@ services:
   customer:
     port: 8000
     image: banking-customer
-    imageDigest: sha256:7cf953bae72be8f9485ba0aa1d25e8d1e5312788c7f3e6036446424f6119a4ef
+    imageDigest: sha256:50c57c9494debf79d83d7dd36bf4cb96fedd9092046554bbd5379cc063877267
   account:
     port: 8000
     image: banking-account
-    imageDigest: sha256:e06211fe44d785b6d85bf4b97f8a9e0222c17e35887f18ba4b7c4d7f46a8a767
+    imageDigest: sha256:c5ab65988610dee8f5e2664f6be6a6a5477a7e49a7a28a0ffff9b3935a7d23ea
     ledger: true
 
   ledger:
     port: 8000
     image: banking-ledger
-    imageDigest: sha256:c3de662b94dc778daeb5cfdb36dafa14839bdf5474ddadaa699cac4430dfd58e
+    imageDigest: sha256:d11f56385cd08ef259594d5251d2d02214a5f5cc1b23a46ce0b8dcd5c73f5036
     database: true
     rabbitmq: true
 
   transfer:
     port: 8000
     image: banking-transfer
-    imageDigest: sha256:6a07a69c5b74e9099b7bce5df211f953718f90006e0e86c17be68dca86019ec3
+    imageDigest: sha256:3b76600ecf92fbda8c6f843c96fbd7e01a1da63f94493c1bffc4357026367a31
     database: true
     ledger: true
 
   history:
     port: 8000
     image: banking-history
-    imageDigest: sha256:a05d7dfba7c0fd3e47d1c73f392634515cd725800ca3a89d036562e1d8a6b4dd
+    imageDigest: sha256:b7b9f616fe75a38635958c99e56fc2494b1a8bcdef4bc7f9245ef26f70583bde
     database: true
     rabbitmq: true
 
   notification:
     port: 8000
     image: banking-notification
-    imageDigest: sha256:748e411fc158bb5b703236bdbac2aa9a71ac3c614a0031f0bc51b6b13b1f339d
+    imageDigest: sha256:419f6281e4fff1f808736c14fcb71362f9096b0f8c4e1242237c498d04a0ed89
     rabbitmq: true
 
   operations:
     port: 8000
     image: banking-operations
-    imageDigest: sha256:985b38930aa403fb466e21300b83858375b5cdfb2e941a1d1c0924c02ce02902
+    imageDigest: sha256:45c32ac182a003150920c988d327b98f1181443c4b1317b4ccd387ea3d769e43
   web:
     port: 80
     containerPort: 8080
     image: banking-web
-    imageDigest: sha256:5b7ed5ada8b1e17d5f5e2be83dcc2817fa1495f85498940f39ce83ab7fe02fbf
+    imageDigest: sha256:7ebfe7ec08042e3ab3968c2a4d652f3f764f4266e165f8e31378767176ee18df
 
 ingress:
   enabled: true
