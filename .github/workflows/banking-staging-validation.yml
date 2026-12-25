@@ -1,0 +1,136 @@
+
+name: Banking Staging Deployment Validation
+
+on:
+  pull_request:
+    types: [closed]
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: banking-staging-validation
+  cancel-in-progress: false
+
+jobs:
+  validate-staging:
+    name: Verify Staging Deployment
+    if: >-
+      github.event.pull_request.merged == true &&
+      startsWith(github.event.pull_request.head.ref, 'promote/staging-')
+    runs-on: [self-hosted, linux, x64, gitops]
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout GitOps repository
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Checkout application repository
+        uses: actions/checkout@v4
+        with:
+          repository: narendra1416/digital-banking-project
+          ref: main
+          token: ${{ secrets.APP_REPO_TOKEN }}
+          path: app-repo
+
+      - name: Verify Staging configuration and cluster
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          test -f environments/staging/values.yaml
+          test -x app-repo/scripts/smoke-tests/dev-smoke-test.sh
+
+          kubectl config use-context minikube
+          kubectl get namespace banking-staging
+          kubectl get applications.argoproj.io banking-staging \
+            -n argocd
+
+      - name: Wait for Staging Argo CD synchronization
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          READY=false
+
+          for attempt in {1..60}; do
+            SYNC=$(kubectl get application banking-staging \
+              -n argocd \
+              -o jsonpath='{.status.sync.status}')
+
+            HEALTH=$(kubectl get application banking-staging \
+              -n argocd \
+              -o jsonpath='{.status.health.status}')
+
+            echo "Argo CD sync=${SYNC}, health=${HEALTH}"
+
+            if [[ "$SYNC" == "Synced" && "$HEALTH" == "Healthy" ]]; then
+              READY=true
+              break
+            fi
+
+            sleep 10
+          done
+
+          if [[ "$READY" != "true" ]]; then
+            echo "Staging Argo CD did not become Synced and Healthy."
+            kubectl get application banking-staging -n argocd -o yaml
+            exit 1
+          fi
+
+      - name: Wait for Staging Web deployment
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          kubectl rollout status deployment/web \
+            -n banking-staging \
+            --timeout=300s
+
+      - name: Start Staging Web service port-forward
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          kubectl port-forward \
+            -n banking-staging \
+            svc/web 8081:80 \
+            > /tmp/banking-staging-port-forward.log 2>&1 &
+
+          echo $! > /tmp/banking-staging-port-forward.pid
+
+          for i in {1..30}; do
+            if curl -fsS http://127.0.0.1:8081/ >/dev/null; then
+              echo "Staging Web service is reachable."
+              exit 0
+            fi
+            sleep 2
+          done
+
+          cat /tmp/banking-staging-port-forward.log
+          exit 1
+
+      - name: Run Staging smoke tests
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          export BASE_URL="http://127.0.0.1:8081"
+
+          bash app-repo/scripts/smoke-tests/dev-smoke-test.sh
+
+          echo "Staging smoke tests passed."
+
+      - name: Stop Staging port-forward
+        if: always()
+        shell: bash
+        run: |
+          if [[ -f /tmp/banking-staging-port-forward.pid ]]; then
+            kill "$(cat /tmp/banking-staging-port-forward.pid)" \
+              2>/dev/null || true
+            rm -f /tmp/banking-staging-port-forward.pid
+          fi
