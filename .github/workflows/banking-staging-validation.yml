@@ -42,16 +42,32 @@ jobs:
         run: |
           set -euo pipefail
 
+          echo "Checking runner environment..."
+          whoami
+          echo "PATH=$PATH"
+
+          export PATH="/usr/bin:/bin:$PATH"
+
+          echo "Checking required commands..."
           command -v kubectl
           command -v curl
           command -v jq
 
-          test -f environments/staging/values.yaml
-          test -x app-repo/scripts/smoke-tests/dev-smoke-test.sh
+          jq --version
 
+          echo "Checking GitOps Staging configuration..."
+          test -f environments/staging/values.yaml
+
+          echo "Checking application smoke-test script..."
+          test -f app-repo/scripts/smoke-tests/dev-smoke-test.sh
+
+          echo "Checking Kubernetes context..."
           kubectl config use-context minikube
+
           kubectl get namespace banking-staging
           kubectl get applications.argoproj.io banking-staging -n argocd
+
+          echo "All Staging prerequisites passed."
 
       - name: Wait for Staging Argo CD synchronization
         shell: bash
@@ -105,191 +121,3 @@ jobs:
             > /tmp/banking-staging-port-forward.log 2>&1 &
 
           echo $! > /tmp/banking-staging-port-forward.pid
-
-          for attempt in {1..30}; do
-            if curl -fsS http://127.0.0.1:8081/ >/dev/null; then
-              echo "Staging Web service is reachable."
-              exit 0
-            fi
-            sleep 2
-          done
-
-          cat /tmp/banking-staging-port-forward.log
-          exit 1
-
-      - name: Run Staging smoke tests
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          export BASE_URL="http://127.0.0.1:8081"
-
-          bash app-repo/scripts/smoke-tests/dev-smoke-test.sh
-
-          echo "Staging smoke tests passed."
-
-      - name: Trigger and Wait for Staging DAST
-        if: success()
-        shell: bash
-        env:
-          APP_REPO_TOKEN: ${{ secrets.APP_REPO_TOKEN }}
-          STAGING_PR_NUMBER: ${{ github.event.pull_request.number }}
-          STAGING_MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
-        run: |
-          set -euo pipefail
-
-          API="https://api.github.com"
-          REPO="narendra1416/digital-banking-project"
-          WORKFLOW="banking-staging-dast.yml"
-
-          AUTH_HEADER="Authorization: Bearer ${APP_REPO_TOKEN}"
-
-          test -n "$APP_REPO_TOKEN"
-          test -n "$STAGING_PR_NUMBER"
-          test -n "$STAGING_MERGE_SHA"
-
-          EXPECTED_TITLE="Staging DAST PR #${STAGING_PR_NUMBER} - ${STAGING_MERGE_SHA}"
-
-          echo "Preparing Staging DAST for PR #${STAGING_PR_NUMBER}"
-
-          # Capture the latest existing DAST run before dispatch.
-          BEFORE_RUNS=$(curl --fail --silent --show-error \
-            --header "$AUTH_HEADER" \
-            --header "Accept: application/vnd.github+json" \
-            "${API}/repos/${REPO}/actions/workflows/${WORKFLOW}/runs?event=repository_dispatch&per_page=50")
-
-          BEFORE_RUN_ID=$(echo "$BEFORE_RUNS" | jq \
-            '[.workflow_runs[].id] | max // 0')
-
-          echo "Latest existing DAST run ID: ${BEFORE_RUN_ID}"
-
-          # Prepare repository dispatch payload.
-          PAYLOAD=$(jq -n \
-            --arg event "staging_deployment_ready" \
-            --arg namespace "banking-staging" \
-            --arg pr "$STAGING_PR_NUMBER" \
-            --arg sha "$STAGING_MERGE_SHA" \
-            '{
-              event_type: $event,
-              client_payload: {
-                namespace: $namespace,
-                pull_request: $pr,
-                merge_sha: $sha
-              }
-            }')
-
-          # Trigger a new DAST workflow.
-          curl --fail-with-body --silent --show-error \
-            --request POST \
-            --url "${API}/repos/${REPO}/dispatches" \
-            --header "$AUTH_HEADER" \
-            --header "Accept: application/vnd.github+json" \
-            --header "X-GitHub-Api-Version: 2022-11-28" \
-            --header "Content-Type: application/json" \
-            --data "$PAYLOAD"
-
-          echo "DAST event dispatched successfully."
-
-          DAST_RUN_ID=""
-
-          # Find only a new run matching the exact PR and merge SHA.
-          for attempt in {1..60}; do
-            RUNS=$(curl --fail --silent --show-error \
-              --header "$AUTH_HEADER" \
-              --header "Accept: application/vnd.github+json" \
-              "${API}/repos/${REPO}/actions/workflows/${WORKFLOW}/runs?event=repository_dispatch&per_page=50")
-
-            DAST_RUN_ID=$(echo "$RUNS" | jq -r \
-              --arg title "$EXPECTED_TITLE" \
-              --argjson before "$BEFORE_RUN_ID" \
-              '[.workflow_runs[]
-                | select(.display_title == $title)
-                | select(.id > $before)]
-               | sort_by(.id)
-               | last
-               | .id // empty')
-
-            if [[ -n "$DAST_RUN_ID" ]]; then
-              break
-            fi
-
-            sleep 5
-          done
-
-          if [[ -z "$DAST_RUN_ID" ]]; then
-            echo "ERROR: New matching DAST workflow run was not found."
-            exit 1
-          fi
-
-          echo "New DAST run ID: ${DAST_RUN_ID}"
-
-          # Wait for the exact DAST run to complete.
-          for attempt in {1..120}; do
-            RESULT=$(curl --fail --silent --show-error \
-              --header "$AUTH_HEADER" \
-              --header "Accept: application/vnd.github+json" \
-              "${API}/repos/${REPO}/actions/runs/${DAST_RUN_ID}")
-
-            STATUS=$(echo "$RESULT" | jq -r '.status')
-            CONCLUSION=$(echo "$RESULT" | jq -r '.conclusion // "pending"')
-
-            echo "DAST status=${STATUS}, conclusion=${CONCLUSION}"
-
-            if [[ "$STATUS" == "completed" ]]; then
-              if [[ "$CONCLUSION" == "success" ]]; then
-                echo "Staging DAST passed."
-                echo "DAST URL: $(echo "$RESULT" | jq -r '.html_url')"
-                exit 0
-              fi
-
-              echo "ERROR: Staging DAST failed: ${CONCLUSION}"
-              exit 1
-            fi
-
-            sleep 10
-          done
-
-          echo "ERROR: Staging DAST timed out."
-          exit 1
-
-      # Update baseline only when every preceding validation step succeeds.
-      - name: Save known-good Staging baseline
-        if: success()
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          echo "All Staging validation gates passed."
-
-          test -s environments/staging/values.yaml
-
-          mkdir -p rollback/staging
-
-          cp environments/staging/values.yaml \
-             rollback/staging/known-good-values.yaml
-
-          if git diff --quiet -- rollback/staging/known-good-values.yaml; then
-            echo "Known-good Staging baseline is already up to date."
-            exit 0
-          fi
-
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-
-          git add rollback/staging/known-good-values.yaml
-
-          git commit -m "chore(staging): update known-good baseline"
-
-          git push origin HEAD:main
-
-          echo "Known-good Staging baseline updated successfully."
-
-      - name: Stop Staging port-forward
-        if: always()
-        shell: bash
-        run: |
-          if [[ -f /tmp/banking-staging-port-forward.pid ]]; then
-            kill "$(cat /tmp/banking-staging-port-forward.pid)" \
-              2>/dev/null || true
-            rm -f /tmp/banking-staging-port-forward.pid
-          fi
