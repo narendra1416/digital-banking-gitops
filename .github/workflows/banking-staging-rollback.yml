@@ -42,11 +42,38 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: narendra1416/digital-banking-project
-          ref: main
+          ref: refs/heads/main
           token: ${{ secrets.APP_REPO_TOKEN }}
           path: app-repo
+          fetch-depth: 1
+          clean: true
 
-      # 3. Validate rollback prerequisites
+      # 3. Verify application repository checkout
+      - name: Verify application checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          echo "Workspace: $GITHUB_WORKSPACE"
+
+          echo "Checking application repository..."
+          test -d app-repo/.git
+
+          echo "Application repository commit:"
+          git -C app-repo log -1 --oneline
+
+          echo "Checking smoke-test directory..."
+          ls -lah app-repo/scripts/smoke-tests/
+
+          if [[ ! -s app-repo/scripts/smoke-tests/dev-smoke-test.sh ]]; then
+            echo "ERROR: Smoke-test script is missing or empty."
+            echo "Expected: app-repo/scripts/smoke-tests/dev-smoke-test.sh"
+            exit 1
+          fi
+
+          echo "Application checkout verified successfully."
+
+      # 4. Validate rollback prerequisites
       - name: Validate rollback prerequisites
         shell: bash
         run: |
@@ -55,16 +82,21 @@ jobs:
           command -v kubectl
           command -v curl
 
+          echo "Checking known-good Staging baseline..."
           test -s rollback/staging/known-good-values.yaml
-          test -f app-repo/scripts/smoke-tests/dev-smoke-test.sh
 
+          echo "Checking application smoke-test..."
+          test -s app-repo/scripts/smoke-tests/dev-smoke-test.sh
+
+          echo "Checking Kubernetes context..."
           kubectl config use-context minikube
+
           kubectl get namespace banking-staging
           kubectl get application banking-staging -n argocd
 
           echo "Rollback prerequisites validated."
 
-      # 4. Restore last known-good Staging values
+      # 5. Restore last known-good Staging values
       - name: Restore known-good Staging configuration
         shell: bash
         run: |
@@ -97,7 +129,7 @@ jobs:
 
           echo "Known-good Staging configuration pushed."
 
-      # 5. Wait for Argo CD reconciliation
+      # 6. Wait for Argo CD reconciliation
       - name: Wait for Argo CD reconciliation
         shell: bash
         run: |
@@ -117,7 +149,7 @@ jobs:
 
           echo "Argo CD Staging application is Synced and Healthy."
 
-      # 6. Verify Staging deployment rollout
+      # 7. Verify Staging deployment rollout
       - name: Wait for Staging Web deployment
         shell: bash
         run: |
@@ -129,7 +161,7 @@ jobs:
 
           echo "Staging Web deployment is available."
 
-      # 7. Start Staging port-forward
+      # 8. Start Staging port-forward
       - name: Start Staging port-forward
         shell: bash
         run: |
@@ -157,20 +189,20 @@ jobs:
           cat "$LOG_FILE"
           exit 1
 
-      # 8. Run post-rollback smoke tests
+      # 9. Run post-rollback smoke tests
       - name: Run post-rollback smoke tests
         shell: bash
         run: |
           set -euo pipefail
 
-          test -f app-repo/scripts/smoke-tests/dev-smoke-test.sh
+          test -s app-repo/scripts/smoke-tests/dev-smoke-test.sh
 
           BASE_URL=http://127.0.0.1:8081 \
             bash app-repo/scripts/smoke-tests/dev-smoke-test.sh
 
           echo "Post-rollback Staging smoke tests passed."
 
-      # 9. Always stop port-forward
+      # 10. Always stop port-forward
       - name: Stop Staging port-forward
         if: always()
         shell: bash
