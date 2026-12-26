@@ -1,5 +1,5 @@
 imageRegistry: docker.io/narendra1416
-imageTag: 302dde81cebd42e2df314841d2e9bc10eb00d6f5
+imageTag: 5266c613b738807e4649a073c5f47fe718699b4f
 imagePullPolicy: IfNotPresent
 
 database:
